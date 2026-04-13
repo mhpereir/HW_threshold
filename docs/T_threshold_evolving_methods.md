@@ -2,387 +2,284 @@
 
 ## 1. Overview
 
-This document describes the methodology implemented in `T_threshold_calculation_PerEnsemble_v1.ipynb` for computing a **time-evolving percentile-based temperature threshold** used to define heatwaves. The threshold adapts to the shifting climatological baseline, making it suitable for non-stationary climate projections (e.g., 1950--2100).
+This document describes the methodology currently implemented in `scripts/hw_threshold_evolving.py` for computing a **time-evolving percentile-based temperature threshold** used to define heatwaves.
 
-### Why an evolving threshold?
+Unlike a static threshold that pools all years together, this method produces a threshold that varies with both **year** and **day of year (DOY)**:
 
-In a warming climate, the mean temperature increases over time. A static threshold computed by pooling all years (as in `hw_threshold_block.py`) conflates long-term warming with interannual variability. This leads to:
-
-- Artificially **few** heatwave days in early decades (when the mean is below the all-time pooled threshold)
-- Artificially **many** heatwave days in later decades (when the mean has risen above it)
-
-The evolving approach solves this by:
-
-1. Computing a **time-varying climatological mean** using a sliding window centered on each year
-2. **Subtracting** this climatological mean to isolate the anomaly (true variability, free of the seasonal cycle and long-term trend)
-3. Computing the percentile threshold on the **anomalies**, so it captures genuine extreme variability rather than the slow drift of the mean
-4. **Adding** the climatological mean back to produce an absolute threshold that tracks the evolving baseline
-
-The result is a 2D threshold array `T_threshold(year, day_of_year)` — one threshold value for every year and calendar day — rather than a single 1D curve `T_threshold(day_of_year)`.
-
-### Per-ensemble processing
-
-Each ensemble member is processed independently through the full pipeline. This preserves the internal variability of each realization and avoids smoothing across ensemble members during the threshold calculation.
-
----
-
-## 2. Algorithm Pipeline
-
-The computation proceeds in five stages for each ensemble member. The input is a 1D daily temperature time series (spatially averaged over the region of interest); the output is a 2D array `T_threshold(year, doy)`.
-
-### Stage 1: Data Loading and Preprocessing
-
-1. **Open** ERA5 daily surface temperature NetCDF files via `xr.open_mfdataset()` with `h5netcdf` engine
-2. **Rename** variables (`tas` -> `tmax`, `valid_time` -> `time`)
-3. **Drop February 29** to enforce a uniform 365-day calendar:
-   ```python
-   ds = ds.sel(time=~((ds['time.month'] == 2) & (ds['time.day'] == 29)))
-   ```
-4. **Spatial subset and average** over the region of interest (e.g., PNW: 40--60N, 130--110W):
-   ```python
-   ds['tmax_mean'] = ds.tmax.mean(dim=("lat", "lon")) - 273  # K -> C
-   ```
-5. **Select ensemble member** and **group by year** into a 2D NumPy array:
-   ```python
-   tmx_yearly = combined_ds_tmxmean.sel(file_id=file_id).groupby('time.year')
-   years = np.array(list(tmx_yearly.groups.keys()))
-   tmx_yearly_arr = np.array([tmx_yearly[year].values for year in years])
-   # Shape: (N_years, 365)
-   ```
-
-### Stage 2: Climatological Mean via 2D Moving Window
-
-Compute a smoothly varying climatological mean for each `(year, doy)` cell using `calculate_seasonal_mean_full()`:
-
-- **Year window:** +/-15 years centered on the target year (31 years total when fully interior)
-- **DOY window:** +/-15 days centered on the target day (31 days total), with **periodic wrapping** at the year boundaries (day 1 wraps to day 365 and vice versa)
-
-For each `(i, j)` in the `(year, doy)` grid:
+```text
+T_threshold(year, day_of_year)
 ```
-seasonal_mean[i, j] = mean( tmx_yearly_arr[i-15:i+16, j-15:j+16] )
+
+The goal is to separate the slowly varying background climate from shorter-timescale variability, so the percentile is computed on **anomalies** rather than on raw temperatures.
+
+The current script outputs:
+
+- `climatology(year, dayofyear)`: evolving background mean
+- `threshold(year, dayofyear)`: absolute evolving temperature threshold
+
+## 2. Algorithm Summary
+
+For each target cell `(year_i, doy_j)`:
+
+1. Compute an evolving climatological mean with a 2D moving window over years and DOY.
+2. Subtract that mean to obtain anomalies.
+3. Compute the percentile threshold of anomalies in the same 2D window.
+4. Extrapolate/smooth the temporal edges of the climatology and anomaly-threshold fields.
+5. Add the climatology back to the anomaly threshold to obtain the absolute threshold.
+
+This gives:
+
+```text
+T_abs_threshold(i, j) = climatology(i, j) + anomaly_threshold(i, j)
 ```
-with periodic handling on the DOY axis and window shifting on the year axis at the boundaries (see Section 4).
 
-The function also returns a **weight array** `weight_mean(year, doy)` recording the number of years actually used in each cell's window. Interior cells have weight = 31; edge cells have lower weights due to the shifted (asymmetric) window.
+## 3. Data Preparation
 
-### Stage 3: Edge Extrapolation of Climatology
+The script:
 
-The first and last `half_year_window` (15) years have biased climatological estimates because their year-axis windows are shifted rather than centered. To correct this, the edge values are replaced with predictions from a **weighted linear regression** fit to the interior data.
+1. Opens a daily NetCDF dataset or multi-file dataset with xarray.
+2. Selects the requested variable and time range.
+3. Computes an area-weighted regional mean using `cos(lat)` weighting.
+4. Optionally drops February 29 to enforce a 365-day calendar.
+5. Reshapes the 1D daily series into a 2D array of shape `(N_years, 365)`.
+6. Keeps only complete 365-day years.
 
-For the **first 15 years** (indices `i = 0..14`), for each DOY:
+The resulting array is the input to the evolving-threshold calculation.
+
+## 4. Windowing Method
+
+### 4.1 DOY window
+
+The DOY axis uses a centered window of width:
+
+```text
+2 * half_day_window + 1
+```
+
+with periodic wrapping across the start/end of the year. For example, if the window extends before DOY 1, it wraps to the end of the year.
+
+### 4.2 Year window
+
+The year axis uses `_year_window(i, half_year_window, n_years)`.
+
+For interior years, the window is the usual centered window:
+
+```text
+[i - half_year_window, i + half_year_window + 1)
+```
+
+Near the start and end of the record, the window is **still centered on the target year as much as possible, but it shrinks instead of shifting**. This is the main behavioral change relative to the earlier implementation.
+
+For `half_year_window = 15`, examples are:
+
+```text
+i = 0   -> [0, 1)
+i = 1   -> [0, 3)
+i = 2   -> [0, 5)
+...
+i = 15  -> [0, 31)
+i = 16  -> [1, 32)
+...
+i = n-1 -> [n-1, n)
+```
+
+So the year-window size increases from the edge toward the interior, stays at full width in the interior, then shrinks again near the far edge.
+
+This means the year weights are no longer the result of a shifted fixed-width edge window. Instead, they reflect a **centered but shorter** window near the boundaries.
+
+## 5. Pipeline Details
+
+### Stage 1: Evolving climatology
+
+`calculate_seasonal_mean_full()` computes the mean temperature for every `(year, doy)` cell using:
+
+- the shrinking/centered year window from `_year_window()`
+- the wrapped DOY window from `_doy_window()`
+
+It returns:
+
+- `climatology`
+- `weight_mean`
+
+where `weight_mean(year, doy)` is the number of years used in that cell's year window.
+
+### Stage 2: Edge extrapolation of climatology
+
+After the raw climatology is computed, the first and last `half_year_window` years are overwritten using `extrapolate_edges(...)`.
+
+This helper now supports multiple fitting methods:
+
+- `linear`: weighted straight-line fit using `np.polyfit`
+- `spline`: weighted smoothing spline using `scipy.interpolate.UnivariateSpline`
+- `loess`: LOESS smoothing using `statsmodels.lowess` (unweighted; the function prints a warning)
+
+The important change is that the fit is now done **once per tail**, not once per corrected year.
+
+For each DOY:
+
+- one model is fit to the first `fit_length` years
+- one model is fit to the last `fit_length` years
+- those two fitted curves are evaluated over the leading and trailing edge years to overwrite the edge values
+
+So for the linear method, the code now fits:
+
+```text
+lead fit  : years[0:fit_length]
+trail fit : years[n_years-fit_length:n_years]
+```
+
+and then evaluates those two fits on:
+
+```text
+years[0:half_year_window]
+years[n_years-half_year_window:n_years]
+```
+
+This replaces the older approach that fit a different line for different edge years.
+
+In the current script pipeline, `compute_evolving_threshold()` calls `extrapolate_edges(...)` without passing a method argument, so the active default is:
+
+```text
+method = "linear"
+```
+
+### Stage 3: Anomalies
+
+The anomaly field is then computed as:
+
 ```python
-seasonal_mean_2[i, doy] = find_extrapolation(
-    years[i:30],                    # 30 years of x-values starting from year i
-    seasonal_mean_2[i:30, doy],     # corresponding climatological means
-    tmx_weights[i:30, doy],         # weights (number of years in each window)
-    years[i]                        # target year to predict
-)
+anomaly = data_2d - climatology
 ```
 
-For the **last 15 years** (indices `i = -15..-1`), the same logic applies using the 30 years ending at the edge.
+This removes both the seasonal cycle and the slow baseline evolution represented by the moving climatology.
 
-The weights passed to `np.polyfit` ensure that well-constrained interior values (with full 31-year windows) influence the fit more than the biased edge values.
+### Stage 4: Percentile threshold on anomalies
 
-### Stage 4: Anomaly Computation and Percentile Threshold
+`calculate_threshold_full()` computes the percentile threshold of the anomaly field for every `(year, doy)` cell using the same 2D window structure:
 
-1. **Compute anomalies** by subtracting the (now extrapolation-corrected) climatological mean:
-   ```python
-   tmx_anom = tmx_yearly_arr[0:N_years] - seasonal_mean_2
-   # Shape: (N_years, 365) — anomalies free of seasonal cycle and long-term trend
-   ```
+- shrinking centered window in year
+- wrapped centered window in DOY
 
-2. **Compute the percentile threshold** on anomalies using `calculate_T_threshold_full()`:
-   - Same 2D moving window structure as the climatological mean: `[+/-15 years, +/-15 days]`
-   - For each `(year, doy)` cell, extract all anomaly values within the window and compute `np.percentile(window, 90)`
-   - Returns `T_threshold(year, doy)` and `Tthresh_weights(year, doy)`
-
-Because the seasonal cycle has been removed, the percentile captures the **true variability** — the magnitude of temperature excursions above the local mean — rather than the seasonal signal.
-
-### Stage 5: Edge Extrapolation of Threshold
-
-The same weighted linear extrapolation is applied to the first and last 15 years of `T_threshold`, but with a **wider fit window of 50 years** (compared to 30 for the climatology):
+For percentile `q`:
 
 ```python
-# First 15 years
-T_threshold[i, doy] = find_extrapolation(
-    years[i:50], T_threshold[i:50, doy],
-    Tthresh_weights[i:50, doy], years[i]
-)
-
-# Last 15 years
-T_threshold[i, doy] = find_extrapolation(
-    years[N-50:N+i], T_threshold[N-50:N+i, doy],
-    Tthresh_weights[N-50:N+i, doy], years[N+i]
-)
+anom_threshold[i, j] = np.percentile(window, q)
 ```
 
-The wider window is used because percentile estimates are noisier than means and benefit from more data points for a stable linear fit.
+The function also returns `thresh_weights`, again equal to the number of years included in the local year window.
 
-### Final threshold
+### Stage 5: Edge extrapolation of anomaly threshold
 
-The output `T_threshold(year, doy)` is an **anomaly threshold** — the 90th percentile of deviations from the climatological mean. To obtain an **absolute temperature threshold**, the climatological mean is added back:
+The anomaly-threshold field is then edge-corrected in the same way as the climatology:
 
-```
-T_threshold_absolute(year, doy) = seasonal_mean(year, doy) + T_threshold(year, doy)
-```
+- first `half_year_window` years overwritten from one fit to the leading tail
+- last `half_year_window` years overwritten from one fit to the trailing tail
 
-(Note: in the notebook's per-ensemble cells 24--25, `T_threshold` remains as the anomaly-based value. In cell 34's simpler pipeline, the re-addition is done explicitly: `T_threshold = seasonal_mean + anomaly_threshold`.)
+The fit length is controlled separately for climatology and threshold:
 
----
+- `extrap_clim_length`
+- `extrap_thresh_length`
 
-## 3. Key Functions
+Both currently default to `30` years in the script.
 
-### `calculate_seasonal_mean_full(tmx_mean, half_year_window, half_day_window)`
+### Stage 6: Absolute threshold
 
-**Purpose:** Compute the climatological mean for every `(year, doy)` cell, including edge years where the window is shifted.
+The final absolute threshold written to file is:
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `tmx_mean` | `np.ndarray (N_years, 365)` | Daily temperature grouped by year |
-| `half_year_window` | `int` | Half-width of year window (default: 15) |
-| `half_day_window` | `int` | Half-width of DOY window (default: 15) |
-
-**Returns:** `(seasonal_mean, weight_mean)` — both `np.ndarray (N_years, 365)`
-
-**Behavior:**
-- Iterates over all years `i = 0..N_years-1` and all days `j = 0..364`
-- Computes the year-axis window `[i - half_year_window, i + half_year_window + 1)`
-- At edges: shifts the window to stay within bounds (e.g., year 0 uses `[0, 31)` instead of `[-15, 16)`)
-- Computes the DOY-axis window `[j - half_day_window, j + half_day_window + 1)` with periodic wrapping
-- `seasonal_mean[i, j]` = mean of the 2D sub-block
-- `weight_mean[i, j]` = number of years in the window (tracks asymmetry at edges)
-
-### `calculate_T_threshold_full(tmx_anom, q_threshold, half_year_window, half_day_window)`
-
-**Purpose:** Compute the q-th percentile of temperature anomalies for every `(year, doy)` cell using a 2D moving window.
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `tmx_anom` | `np.ndarray (N_years, 365)` | Temperature anomalies (climatology subtracted) |
-| `q_threshold` | `float` | Percentile to compute (e.g., 90) |
-| `half_year_window` | `int` | Half-width of year window (default: 15) |
-| `half_day_window` | `int` | Half-width of DOY window (default: 15) |
-
-**Returns:** `(T_threshold, weight_arr)` — both `np.ndarray (N_years, 365)`
-
-**Behavior:** Identical windowing logic to `calculate_seasonal_mean_full`, but computes `np.percentile(window, q_threshold)` instead of `np.mean(window)`.
-
-### `find_extrapolation(years, tmx, weights, year_extrp)`
-
-**Purpose:** Fit a weighted linear regression and evaluate at a target year. Used to extrapolate climatology and threshold values at the temporal edges of the record.
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `years` | `np.ndarray (M,)` | Year values (x-axis) |
-| `tmx` | `np.ndarray (M,)` | Values to fit (y-axis) — climatological mean or threshold for a single DOY |
-| `weights` | `np.ndarray (M,)` | Weights for the fit (from `weight_mean` or `Tthresh_weights`) |
-| `year_extrp` | `int` | Target year to predict |
-
-**Returns:** `float` — predicted value at `year_extrp`
-
-**Implementation:**
 ```python
-coeffs = np.polyfit(years, tmx, deg=1, w=weights)
-slope, intercept = coeffs
-return slope * year_extrp + intercept
+threshold = climatology + anom_threshold
 ```
 
-### `calculate_seasonal_mean(tmx_mean, half_year_window, half_day_window)`
+## 6. Key Functions
 
-**Purpose:** Interior-only version of `calculate_seasonal_mean_full`. Computes the climatological mean only for years where the full symmetric window fits (i.e., skips the first and last `half_year_window` years, leaving them as `NaN`).
+### `_year_window(i, half_year_window, n_years)`
 
-Same parameters and DOY periodic boundary handling as the `_full` variant. Does not return a weight array.
+Returns the year slice `[y_lo, y_hi)` used for target year index `i`.
 
-### `save_to_file(path_to_output, data, ds_original)`
+Current behavior:
 
-**Purpose:** Save a 1D temperature threshold array to NetCDF with the original time coordinates. Implements retry logic (up to 10 attempts with 2-second delays) to handle file system locks on shared HPC storage.
+- full centered window in the interior
+- centered shrinking window near the edges
+- no boundary shifting to preserve fixed width
 
----
+### `_doy_window(data_block, j, half_day_window)`
 
-## 4. Boundary Handling
+Extracts the DOY window centered on day index `j` with periodic wraparound at the calendar boundary.
 
-### DOY Axis: Periodic (Circular) Wrapping
+### `calculate_seasonal_mean_full(tmx, half_year_window, half_day_window)`
 
-The day-of-year window wraps around the calendar year boundary. When the window extends past day 365, it wraps to the beginning of the year (and vice versa for day 1):
+Computes:
 
-```
-Example: doy = 5, half_day_window = 15
-  Window needs days [-10, ..., 20]
-  Negative days map to end of year: days [355, 356, ..., 365, 1, 2, ..., 20]
-```
+- evolving climatological mean
+- number of years used in each year-window
 
-Implementation uses NumPy negative indexing and concatenation:
-```python
-if daily_indx[0] < 0:
-    # Grab tail of year + head of year
-    tmx_window = np.concatenate((
-        tmx_mean[yearly_indx[0]:yearly_indx[1], daily_indx[0]:],   # days 355..365
-        tmx_mean[yearly_indx[0]:yearly_indx[1], :daily_indx[1]]    # days 1..20
-    ), axis=1)
-```
+Output shapes:
 
-The same logic handles overflow past day 365.
+- `seasonal_mean`: `(N_years, 365)`
+- `weight_mean`: `(N_years, 365)`
 
-### Year Axis: Window Shifting + Linear Extrapolation
+### `calculate_threshold_full(tmx_anom, q, half_year_window, half_day_window)`
 
-At the temporal edges, the year-axis window cannot be centered. The approach is two-phase:
+Computes the anomaly percentile threshold for each `(year, doy)` cell using the same 2D windowing logic as the climatology.
 
-**Phase 1 — Window shifting (inside `calculate_seasonal_mean_full` / `calculate_T_threshold_full`):**
+Output shapes:
 
-When the window would extend beyond the data boundaries, it is shifted to stay within bounds while maintaining its total width:
+- `threshold`: `(N_years, 365)`
+- `weight_arr`: `(N_years, 365)`
 
-```
-Example: year index = 3, half_year_window = 15
-  Centered window would be [-12, ..., 18] — extends below 0
-  Shifted window: [0, ..., 30] — same width (31), but asymmetric
-```
+### `extrapolate_edges(data, years, weights, half_year_window, fit_length, method="linear", **kwargs)`
 
-The weight array records the actual number of years used, which is always `2 * half_year_window + 1` for interior years but reflects the shifted (biased) window at edges.
+Dispatches to one of:
 
-**Phase 2 — Linear extrapolation (applied after the windowed calculation):**
+- `extrapolate_edges_linear`
+- `extrapolate_edges_spline`
+- `extrapolate_edges_loess`
 
-The first and last 15 rows of the output (climatology or threshold) are replaced by predictions from a weighted linear regression. This corrects the systematic bias introduced by the shifted windows:
+All three methods operate on fixed leading and trailing fit segments. The linear and spline methods use the supplied weights; LOESS currently does not.
 
-| Quantity | Fit window length | Rationale |
-|----------|-------------------|-----------|
-| Climatological mean | 30 years | Mean is relatively stable; 30 years provides a good trend estimate |
-| Percentile threshold | 50 years | Percentiles are noisier than means; a wider window stabilizes the fit |
+## 7. Boundary Handling
 
-The weights in the regression come from the weight arrays, giving more influence to well-centered interior estimates.
+### DOY boundary
 
----
+Handled as circular:
 
-## 5. Configuration Parameters
+- days before DOY 1 wrap to the end of the year
+- days after DOY 365 wrap to the start of the year
 
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `half_year_window` | 15 | Half-width of year-axis moving window (full window = 31 years) |
-| `half_day_window` | 15 | Half-width of DOY-axis moving window (full window = 31 days) |
-| `q_threshold` | 90 | Percentile for heatwave threshold definition |
-| `N_em` | 50 | Number of ensemble members to process |
-| `lat_range` | `slice(40, 60)` | Latitude bounds for spatial averaging (PNW) |
-| `lon_range` | `slice(-130, -110)` | Longitude bounds for spatial averaging (PNW) |
-| Climatology extrapolation fit length | 30 years | Number of years used in `find_extrapolation` for the seasonal mean |
-| Threshold extrapolation fit length | 50 years | Number of years used in `find_extrapolation` for T_threshold |
-| `max_attempts` | 10 | Retry count for file I/O operations |
+### Year boundary
 
----
+Handled in two steps:
 
-## 6. Data Flow
+1. The raw 2D window calculation uses a **shrinking centered year window**.
+2. The first and last `half_year_window` years are then smoothed/extrapolated from fits built on fixed leading and trailing segments.
 
-```
-                         INPUT
-                           |
-              ERA5 daily NetCDF files (tas)
-              multiple files via open_mfdataset
-                           |
-                    +--------------+
-                    | Preprocessing |
-                    +--------------+
-                    | - Rename vars (tas -> tmax, valid_time -> time)
-                    | - Drop Feb 29
-                    | - Spatial subset (lat/lon region)
-                    | - Spatial mean -> 1D daily time series (degC)
-                    | - Select ensemble member
-                    | - Group by year -> 2D array (N_years x 365)
-                    +--------------+
-                           |
-                    tmx_yearly_arr
-                    (N_years, 365)
-                           |
-              +----------------------------+
-              | Climatological Mean         |
-              | calculate_seasonal_mean_full|
-              +----------------------------+
-              | 2D moving window:           |
-              |   [+/-15 years, +/-15 days] |
-              | Periodic DOY, shifted year  |
-              +----------------------------+
-                     |              |
-              seasonal_mean_2   weight_mean
-              (N_years, 365)   (N_years, 365)
-                     |
-              +----------------------------+
-              | Edge Extrapolation          |
-              | find_extrapolation          |
-              +----------------------------+
-              | Replace first/last 15 years |
-              | Weighted linear fit (30 yr) |
-              +----------------------------+
-                     |
-              seasonal_mean_2 (corrected)
-                     |
-              +----------------------------+
-              | Anomaly                     |
-              +----------------------------+
-              | tmx_anom = tmx_yearly_arr   |
-              |          - seasonal_mean_2  |
-              +----------------------------+
-                     |
-                 tmx_anom
-              (N_years, 365)
-                     |
-              +----------------------------+
-              | Percentile Threshold        |
-              | calculate_T_threshold_full  |
-              +----------------------------+
-              | 2D moving window:           |
-              |   [+/-15 years, +/-15 days] |
-              | np.percentile(window, 90)   |
-              +----------------------------+
-                     |              |
-               T_threshold    Tthresh_weights
-              (N_years, 365)  (N_years, 365)
-                     |
-              +----------------------------+
-              | Edge Extrapolation          |
-              | find_extrapolation          |
-              +----------------------------+
-              | Replace first/last 15 years |
-              | Weighted linear fit (50 yr) |
-              +----------------------------+
-                     |
-               T_threshold (corrected)
-              (N_years, 365)
-                     |
-                   OUTPUT
-         Anomaly-based evolving threshold
-         per ensemble member, per year, per DOY
-```
+This is different from the older method, which used a shifted fixed-width year window and then fit separate lines for different edge years.
 
----
+## 8. Default Configuration in the Current Script
 
-## 7. Differences from `hw_threshold_block.py`
+| Parameter | Default | Meaning |
+|-----------|---------|---------|
+| `half_year_window` | 15 | Interior year half-width; full interior window is 31 years |
+| `half_day_window` | 15 | DOY half-width; full DOY window is 31 days |
+| `q` | 90 | Percentile used for the anomaly threshold |
+| `extrap_clim_length` | 30 | Leading/trailing fit length for climatology edge correction |
+| `extrap_thresh_length` | 30 | Leading/trailing fit length for anomaly-threshold edge correction |
+| `drop_leap` | `False` unless passed | If enabled, removes Feb 29 and uses a 365-day calendar |
 
-| Aspect | `hw_threshold_block.py` (Static) | Notebook (Evolving) |
-|--------|----------------------------------|---------------------|
-| **Year handling** | Pools ALL years in the time block into a single percentile per DOY | Sliding year window centered on each year; threshold varies by year |
-| **Output shape** | 1D: `(365,)` | 2D: `(N_years, 365)` |
-| **Seasonal cycle** | Not removed — percentile computed on raw temperatures | Removed before percentile calculation; added back after |
-| **What the percentile captures** | Mixed signal: seasonal cycle + trend + variability | Pure variability (anomalies only) |
-| **DOY boundary** | Circular wrapping (same) | Circular wrapping (same) |
-| **Year boundary** | N/A (all years pooled) | Window shifting + weighted linear extrapolation |
-| **Spatial handling** | Area-weighted regional mean (`cos(lat)` weighting) | Simple arithmetic mean over region |
-| **Ensemble handling** | One threshold file per ensemble member (batch via PBS) | Loop over ensemble members within script |
-| **Climate stationarity assumption** | Assumes climate is stationary within the pooling period | No stationarity assumption; threshold tracks the evolving mean |
-| **Percentile inputs** | Raw temperatures within DOY window | Temperature anomalies within year x DOY window |
+## 9. Differences from `hw_threshold_block.py`
 
----
+| Aspect | `hw_threshold_block.py` | `hw_threshold_evolving.py` |
+|--------|--------------------------|----------------------------|
+| Threshold shape | 1D by DOY | 2D by year and DOY |
+| Mean climate handling | Static pooled baseline | Evolving climatology |
+| Percentile input | Raw temperatures | Temperature anomalies |
+| Year window | Not applicable | Centered window that shrinks at the record edges |
+| DOY boundary | Circular wrapping | Circular wrapping |
+| Edge correction | Not applicable | Tail-wise extrapolation/smoothing on climatology and anomaly threshold |
+| Spatial average | Regional mean | Area-weighted regional mean |
 
-## 8. Known Issues and Notes
+## 10. Notes
 
-1. **Typo in `calculate_T_threshold` (cell 6):** Uses `np.zero(...)` which should be `np.zeros(...)`. This function is the simpler 1D variant (not used in the evolving pipeline), but should be fixed in the refactor.
-
-2. **Misleading docstrings:** Several functions have the docstring *"Calculate the number of heatwave days for each year in the dataset"* — inherited from an earlier version. The functions actually compute climatological means or percentile thresholds.
-
-3. **`hw_threshold_evolving.py` is a duplicate:** Currently an exact copy of `hw_threshold_block.py`. It has not yet been updated to implement the evolving methodology described here.
-
-4. **No area weighting in spatial average:** The notebook uses a simple `mean(dim=("lat", "lon"))` without cosine-latitude weighting, unlike `hw_threshold_block.py` which uses `cos(lat)` weights. For the PNW region (40--60N) this introduces a modest bias toward higher latitudes.
-
-5. **Two code paths in the notebook:** The notebook contains two distinct approaches:
-   - **Cells 24--25 (per-ensemble evolving):** The full algorithm documented here. Uses `calculate_seasonal_mean_full` + `calculate_T_threshold_full` + edge extrapolation.
-   - **Cell 34 (all-ensemble static):** A simpler pipeline using `calculate_seasonal_mean` (interior-only) + `calculate_T_threshold` (1D). Pools all ensemble members before computing percentiles. This is **not** the evolving approach and is closer to the block method.
-
-   The `.py` refactor should implement the evolving approach from cells 24--25.
-
-6. **Extrapolation fit window asymmetry:** The edge extrapolation uses different fit lengths for the leading edge vs. trailing edge of the record. For the leading edge (first 15 years), the fit window starts at the edge year: `years[i:i+30]`. For the trailing edge (last 15 years), it ends at the edge year: `years[N-30:N+i]`. Both fit 30 values for climatology (or 50 for threshold), but the position of the target year relative to the fit window differs — it is at the start for the leading edge and at the end for the trailing edge.
+- The helper `extrapolate_edges()` already supports `linear`, `spline`, and `loess`, but the current top-level pipeline uses the default `linear` option.
+- Because `_year_window()` shrinks at the edges, edge cells are based on fewer years and are therefore noisier before extrapolation/smoothing.
+- The output variable `threshold` is the **absolute** threshold written after adding the climatology back in.
