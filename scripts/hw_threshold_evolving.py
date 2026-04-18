@@ -158,6 +158,37 @@ def reshape_to_year_doy(
 
 
 # ---------------------------------------------------------------------------
+# Time-axis helpers
+# ---------------------------------------------------------------------------
+def ensure_indexable_time_axis(ds: xr.Dataset, time_chunk: int | None = None) -> xr.Dataset:
+    """
+    Normalize supported temporal layouts so downstream code can always use a
+    ``time`` dimension and coordinate.
+
+    Supported cases
+    ---------------
+    1. Dataset already has an indexable ``time`` coordinate.
+    2. Dataset uses ``valid_time`` as the actual dimension/coordinate name.
+    3. Dataset has a ``time`` dimension but stores the indexable timestamps in
+       a 1D ``valid_time`` coordinate attached to that dimension.
+    """
+    if "time" in ds.dims and "time" in ds.coords:
+        out = ds
+    elif "valid_time" in ds.dims and "valid_time" in ds.coords:
+        out = ds.rename({"valid_time": "time"})
+    elif "time" in ds.dims and "valid_time" in ds.coords and ds["valid_time"].dims == ("time",):
+        out = ds.assign_coords(time=ds["valid_time"]).drop_vars("valid_time")
+    else:
+        raise ValueError(
+            "Dataset must provide an indexable temporal axis via 'time' or 'valid_time'."
+        )
+
+    if time_chunk is not None and "time" in out.dims:
+        out = out.chunk({"time": time_chunk})
+    return out
+
+
+# ---------------------------------------------------------------------------
 # 2D windowed operations (core algorithm)
 # ---------------------------------------------------------------------------
 def _year_window(i: int, half_year_window: int, n_years: int) -> Tuple[int, int]:
@@ -284,11 +315,28 @@ def extrapolate_edges(
     weights: np.ndarray,
     half_year_window: int,
     fit_length: int,
-    method: str = "linear",
+    method: str = "linear_tail_single_fit",
     **kwargs,
 ) -> None:
-    if method == "linear":
+    if method == "linear_edge_shrinking":
+        '''
+        many fits, shrinking support
+        '''
         extrapolate_edges_linear(
+            data, years, weights, half_year_window, fit_length, **kwargs
+        )
+    elif method == "linear_tail":
+        '''
+        many fits, fixed support
+        '''
+        extrapolate_edges_linear_tail(
+            data, years, weights, half_year_window, fit_length, **kwargs
+        )
+    elif method == "linear_tail_single_fit":
+        '''
+        single fit per edge, fixed support
+        '''
+        extrapolate_edges_linear_tail_single_fit(
             data, years, weights, half_year_window, fit_length, **kwargs
         )
     elif method == "loess":
@@ -303,6 +351,41 @@ def extrapolate_edges(
     else:
         raise ValueError(f"Unknown method: {method}")
 
+def _fit_one(x: np.ndarray, y: np.ndarray, w: np.ndarray, x_pred: float) -> float:
+    if x.size < 2:
+        raise ValueError(
+            "Not enough points to fit the requested shrinking linear edge extrapolation. "
+            "Increase fit_length or reduce half_year_window."
+        )
+    coeffs = np.polyfit(x, y, deg=1, w=w)
+    return float(np.polyval(coeffs, x_pred))
+
+
+def _linear_tail_slice(i: int, n_years: int, fit_length: int, side: str) -> slice:
+    """Return the notebook-style fixed-length fit slice for one edge year."""
+    if side == "leading":
+        return slice(i, i + fit_length)
+    if side == "trailing":
+        return slice(i - fit_length, i)
+    raise ValueError(f"Unknown edge side: {side}")
+
+
+def _validate_fixed_window_linear_tail(
+    n_years: int,
+    half_year_window: int,
+    fit_length: int,
+) -> None:
+    if fit_length < 2:
+        raise ValueError("fit_length must be at least 2.")
+    min_years = fit_length + half_year_window
+    if n_years < min_years:
+        raise ValueError(
+            "Notebook-style linear_tail requires enough years for a fixed-length "
+            f"fit on each corrected edge year: n_years={n_years}, "
+            f"fit_length={fit_length}, half_year_window={half_year_window}, "
+            f"required_at_least={min_years}."
+        )
+
 
 def extrapolate_edges_linear(
     data: np.ndarray,
@@ -313,11 +396,108 @@ def extrapolate_edges_linear(
 ) -> None:
     """
     Smooth/regularize the first and last `half_year_window` years in-place
-    using fixed-length weighted linear fits.
+    using the older weighted multi-fit linear extrapolation.
 
-    Assumes `data` was computed using centered shrinking year windows near
-    the edges, so edge estimates are centered in time but noisier because
-    they use fewer years.
+    A separate weighted line is fit for each corrected edge year using a fit
+    segment that shrinks toward the temporal edge:
+
+    - leading edge year ``i`` uses ``years[i:fit_length]``
+    - trailing edge year ``i`` uses ``years[n_years-fit_length:i]``
+
+    This reproduces the earlier notebook-style behavior where multiple lines
+    are fit for different edge years, rather than fitting a single line per
+    tail and evaluating it across all corrected years.
+    """
+    n_years, n_days = data.shape
+
+    if fit_length < half_year_window:
+        raise ValueError(
+            "fit_length should be >= half_year_window so the fit spans the full edge region."
+        )
+    if fit_length < 2:
+        raise ValueError("fit_length must be at least 2.")
+    if n_years < 2:
+        return
+
+    fit_length = min(fit_length, n_years)
+    years = np.asarray(years, dtype=float)
+
+    for doy in range(n_days):
+        # --- leading edge ---
+        for i in range(half_year_window):
+            x_lead = years[i:fit_length]
+            y_lead = data[i:fit_length, doy]
+            w_lead = weights[i:fit_length, doy]
+            data[i, doy] = _fit_one(x_lead, y_lead, w_lead, years[i])
+
+        # --- trailing edge ---
+        for i in range(n_years - half_year_window, n_years):
+            x_trail = years[n_years - fit_length:i]
+            y_trail = data[n_years - fit_length:i, doy]
+            w_trail = weights[n_years - fit_length:i, doy]
+            data[i, doy] = _fit_one(x_trail, y_trail, w_trail, years[i])
+
+
+def extrapolate_edges_linear_tail(
+    data: np.ndarray,
+    years: np.ndarray,
+    weights: np.ndarray,
+    half_year_window: int,
+    fit_length: int,
+) -> None:
+    """
+    Smooth/regularize the first and last `half_year_window` years in-place
+    using notebook-style fixed-length weighted linear refits.
+
+    A separate weighted line is fit for each corrected edge year:
+
+    - leading edge year ``i`` uses ``years[i:i+fit_length]``
+    - trailing edge year ``i`` uses ``years[i-fit_length:i]``
+
+    This matches the notebook extrapolation loops, including the asymmetry
+    where the trailing fit excludes the predicted target year.
+    """
+    n_years, n_days = data.shape
+
+    _validate_fixed_window_linear_tail(n_years, half_year_window, fit_length)
+    years = np.asarray(years, dtype=float)
+
+    for doy in range(n_days):
+        for i in range(half_year_window):
+            lead_slice = _linear_tail_slice(i, n_years, fit_length, side="leading")
+            data[i, doy] = _fit_one(
+                years[lead_slice],
+                data[lead_slice, doy],
+                weights[lead_slice, doy],
+                years[i],
+            )
+
+        for i in range(n_years - half_year_window, n_years):
+            trail_slice = _linear_tail_slice(
+                i, n_years, fit_length, side="trailing"
+            )
+            data[i, doy] = _fit_one(
+                years[trail_slice],
+                data[trail_slice, doy],
+                weights[trail_slice, doy],
+                years[i],
+            )
+
+
+def extrapolate_edges_linear_tail_single_fit(
+    data: np.ndarray,
+    years: np.ndarray,
+    weights: np.ndarray,
+    half_year_window: int,
+    fit_length: int,
+) -> None:
+    """
+    Smooth/regularize the first and last `half_year_window` years in-place
+    using one fixed-length weighted linear fit per tail.
+
+    This preserves the previous implementation where a single fit is built on
+    the leading tail and another on the trailing tail, then each fit is
+    evaluated across all corrected years on that side.
     """
     n_years, n_days = data.shape
 
@@ -332,25 +512,20 @@ def extrapolate_edges_linear(
 
     fit_length = min(fit_length, n_years)
 
-    # fixed segments used for fitting
     lead_slice = slice(0, fit_length)
     trail_slice = slice(n_years - fit_length, n_years)
+    years = np.asarray(years, dtype=float)
 
     for doy in range(n_days):
-        # --- leading edge ---
         x_lead = years[lead_slice]
         y_lead = data[lead_slice, doy]
         w_lead = weights[lead_slice, doy]
-
-        # fit once, evaluate for all corrected leading-edge years
         coeffs_lead = np.polyfit(x_lead, y_lead, deg=1, w=w_lead)
         data[:half_year_window, doy] = np.polyval(coeffs_lead, years[:half_year_window])
 
-        # --- trailing edge ---
         x_trail = years[trail_slice]
         y_trail = data[trail_slice, doy]
         w_trail = weights[trail_slice, doy]
-
         coeffs_trail = np.polyfit(x_trail, y_trail, deg=1, w=w_trail)
         data[n_years - half_year_window:, doy] = np.polyval(
             coeffs_trail, years[n_years - half_year_window:]
@@ -635,16 +810,7 @@ def main():
         )
 
     # --- Ensure indexable time axis ---
-    if "time" not in ds.dims:
-        raise ValueError("Input Dataset must have a 'time' dimension.")
-    if "time" not in ds.coords:
-        if "valid_time" in ds.coords and ds["valid_time"].dims == ("time",):
-            ds = ds.swap_dims({"time": "valid_time"}).rename({"valid_time": "time"})
-            ds = ds.chunk({"time": args.time_chunk})
-        else:
-            raise ValueError(
-                "Dataset has a 'time' dimension but no indexable time coordinate."
-            )
+    ds = ensure_indexable_time_axis(ds, time_chunk=args.time_chunk)
 
     # --- Time subset ---
     ds = ds.sel(time=slice(f"{args.time_start}-01-01", f"{args.time_end}-12-31"))
