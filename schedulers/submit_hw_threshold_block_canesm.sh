@@ -15,15 +15,15 @@ mamba activate dev_env
 
 set -euo pipefail
 
-cd /home/mhpereir/HW_analysis
+cd /home/mhpereir/HW_thresholds
 
 # 👇 Run these regions sequentially (edit to match names your script expects)
 REGION=PNW_bartusek
 
 # ======= USER CONFIGURATION =======
 DATA_DIR="/home/mhpereir/data-mhpereir/standard_grid_daily/CMIP6/CanESM5/tas/historical"
-SCRIPT_PATH="/home/mhpereir/HW_analysis/hw_threshold_block.py"
-OUT_DIR="/home/mhpereir/HW_analysis/${REGION}/thresholds/CanESM5/block"
+SCRIPT_PATH="/home/mhpereir/HW_thresholds/scripts/hw_threshold_block.py"
+OUT_DIR="/home/mhpereir/HW_thresholds/${REGION}/thresholds/CanESM5/block"
 VAR="tas"
 Q=95
 HALFWIN=15
@@ -37,7 +37,7 @@ OUT_DIR=$OUT_DIR/q$Q
 mkdir -p "$OUT_DIR" logs
 
 # List of ensemble members
-mapfile -t members < /home/mhpereir/HW_analysis/members.txt
+mapfile -t members < /home/mhpereir/HW_thresholds/schedulers/members.txt
 member=${members[$PBS_ARRAY_INDEX-1]}
 
 echo "[info] Member: $member"

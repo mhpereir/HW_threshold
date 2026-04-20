@@ -4,9 +4,9 @@
 #PBS -l select=1:ncpus=6:mem=24gb
 #PBS -j oe
 #PBS -o /dev/null
-# PBS -o /home/mhpereir/HW_analysis/logs/
+# PBS -o /home/mhpereir/HW_thresholds/logs/
 
-LOGFILE="/home/mhpereir/HW_analysis/logs/${PBS_JOBID}_hw_extrap_test.log"
+LOGFILE="/home/mhpereir/HW_thresholds/logs/${PBS_JOBID}_hw_extrap_test.log"
 exec > >(tee -a "${LOGFILE}") 2>&1
 
 set -euo pipefail
@@ -15,11 +15,11 @@ export MAMBA_ROOT_PREFIX=/home/mhpereir/miniconda3
 source /home/mhpereir/miniconda3/etc/profile.d/mamba.sh
 mamba activate dev_env
 
-cd /home/mhpereir/HW_analysis
+cd /home/mhpereir/HW_thresholds
 
 mkdir -p logs
 
-SCRIPT_PATH="/home/mhpereir/HW_analysis/scripts/hw_threshold_extrapolation_testing.py"
+SCRIPT_PATH="/home/mhpereir/HW_thresholds/scripts/hw_threshold_extrapolation_testing.py"
 LOG_PATH="logs/hw_threshold_extrapolation_testing_era5.log"
 
 # echo "[info] $(date -Is) starting extrapolation benchmark"

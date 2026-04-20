@@ -46,7 +46,7 @@ import numpy as np
 import xarray as xr
 
 from scipy.interpolate import UnivariateSpline
-from statsmodels.nonparametric.smoothers_lowess import lowess
+from statsmodels.nonparametric.smoothers_lowess import lowess #type: ignore
 
 
 # ---------------------------------------------------------------------------
@@ -380,7 +380,7 @@ def _validate_fixed_window_linear_tail(
     min_years = fit_length + half_year_window
     if n_years < min_years:
         raise ValueError(
-            "Notebook-style linear_tail requires enough years for a fixed-length "
+            "linear_tail requires enough years for a fixed-length "
             f"fit on each corrected edge year: n_years={n_years}, "
             f"fit_length={fit_length}, half_year_window={half_year_window}, "
             f"required_at_least={min_years}."
@@ -401,8 +401,8 @@ def extrapolate_edges_linear(
     A separate weighted line is fit for each corrected edge year using a fit
     segment that shrinks toward the temporal edge:
 
-    - leading edge year ``i`` uses ``years[i:fit_length]``
-    - trailing edge year ``i`` uses ``years[n_years-fit_length:i]``
+    - leading edge year ``i`` uses ``years[i:fit_length+i]``
+    - trailing edge year ``i`` uses ``years[i-fit_length:i]``
 
     This reproduces the earlier notebook-style behavior where multiple lines
     are fit for different edge years, rather than fitting a single line per
@@ -425,16 +425,16 @@ def extrapolate_edges_linear(
     for doy in range(n_days):
         # --- leading edge ---
         for i in range(half_year_window):
-            x_lead = years[i:fit_length]
-            y_lead = data[i:fit_length, doy]
-            w_lead = weights[i:fit_length, doy]
+            x_lead = years[i:fit_length+i]
+            y_lead = data[i:fit_length+i, doy]
+            w_lead = weights[i:fit_length+i, doy]
             data[i, doy] = _fit_one(x_lead, y_lead, w_lead, years[i])
 
         # --- trailing edge ---
         for i in range(n_years - half_year_window, n_years):
-            x_trail = years[n_years - fit_length:i]
-            y_trail = data[n_years - fit_length:i, doy]
-            w_trail = weights[n_years - fit_length:i, doy]
+            x_trail = years[i-fit_length:i]
+            y_trail = data[i-fit_length:i, doy]
+            w_trail = weights[i-fit_length:i, doy]
             data[i, doy] = _fit_one(x_trail, y_trail, w_trail, years[i])
 
 

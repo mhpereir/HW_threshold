@@ -12,15 +12,15 @@ source /home/mhpereir/miniconda3/etc/profile.d/mamba.sh
 mamba activate dev_env
 
 
-cd /home/mhpereir/HW_analysis
+cd /home/mhpereir/HW_thresholds
 
 # 👇 Run these regions sequentially (edit to match names your script expects)
 REGIONS=PNW_bartusek
 
 # ======= USER CONFIGURATION =======
 BASE_DIR="/home/mhpereir/data-mhpereir/standard_grid_daily/REANALYSIS/ERA5/tas"
-SCRIPT_PATH="/home/mhpereir/HW_analysis/hw_threshold_block.py"
-OUT_DIR="/home/mhpereir/HW_analysis/${REGIONS}/thresholds/ERA5/block"
+SCRIPT_PATH="/home/mhpereir/HW_thresholds/scripts/hw_threshold_block.py"
+OUT_DIR="/home/mhpereir/HW_thresholds/${REGIONS}/thresholds/ERA5/block"
 VAR="tas"
 Q=95
 HALFWIN=15
@@ -58,4 +58,3 @@ fi
 
 
 echo "[info] Completed ERA5 threshold computation"
-
