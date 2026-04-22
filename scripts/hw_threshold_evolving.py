@@ -33,7 +33,9 @@ python hw_threshold_evolving.py \\
   --half-year-window 15 \\
   --time-start 1950 --time-end 2024 \\
   --region pnw_bartusek \\
-  --out ERA5_evolving_q90.nc \\
+  --out-root outputs \\
+  --dataset ERA5 \\
+  --method evolving \\
   --drop-leap
 """
 
@@ -47,6 +49,8 @@ import xarray as xr
 
 from scipy.interpolate import UnivariateSpline
 from statsmodels.nonparametric.smoothers_lowess import lowess #type: ignore
+
+from hw_output_paths import DATASET_CHOICES, build_hw_output_path_from_args
 
 
 # ---------------------------------------------------------------------------
@@ -96,7 +100,12 @@ def parse_args() -> argparse.Namespace:
                    help="Fit length (years) for threshold edge extrapolation. Default: 30.")
     p.add_argument("--region", required=True, choices=list(REGIONS_NAMED.keys()),
                    help="Region to subset and spatially average over.")
-    p.add_argument("--out", required=True, help="Output NetCDF path.")
+    p.add_argument("--out", help="Explicit output NetCDF path. Overrides canonical output-path generation.")
+    p.add_argument("--out-root", help="Root output directory for canonical output-path generation.")
+    p.add_argument("--dataset", choices=DATASET_CHOICES,
+                   help="Dataset label to use in canonical output-path generation.")
+    p.add_argument("--method", choices=["evolving"], default="evolving",
+                   help="Threshold method token for canonical output-path generation.")
     p.add_argument("--drop-leap", action="store_true",
                    help="Drop Feb-29 for a 365-day calendar (recommended).")
     p.add_argument("--time-chunk", type=int, default=720,
@@ -795,6 +804,7 @@ def compute_evolving_threshold(
 # ---------------------------------------------------------------------------
 def main():
     args = parse_args()
+    output_path = build_hw_output_path_from_args(args)
 
     # --- Open input ---
     print("Opening file(s) ...")
@@ -873,13 +883,20 @@ def main():
         "window_days": 2 * args.half_day_window + 1,
     })
     out.attrs["source"] = "hw_threshold_evolving.py"
+    out.attrs["method"] = args.method
     out.attrs["region"] = args.region
+    out.attrs["quantile"] = args.q
+    out.attrs["variable"] = args.var
+    out.attrs["output_path_scheme"] = "region/dataset/method/qXX"
+    if args.dataset:
+        out.attrs["dataset"] = args.dataset
 
     # --- Write ---
-    print(f"Writing to {args.out} ...")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    print(f"Writing to {output_path} ...")
     comp = dict(zlib=True, complevel=4)
     encoding = {v: comp for v in out.data_vars}
-    out.to_netcdf(args.out, encoding=encoding)
+    out.to_netcdf(output_path, encoding=encoding)
     print("Done.")
 
     try:

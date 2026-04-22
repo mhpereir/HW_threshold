@@ -1,3 +1,4 @@
+import argparse
 import os
 import sys
 import warnings
@@ -23,12 +24,13 @@ def find_repo_root(start: Path) -> Path:
     raise FileNotFoundError("Could not locate repo root containing scripts/hw_threshold_evolving.py")
 
 
-repo_root = find_repo_root(Path.cwd())
+repo_root = find_repo_root(Path(__file__).resolve().parent)
 script_dir = repo_root / "scripts"
 if str(script_dir) not in sys.path:
     sys.path.insert(0, str(script_dir))
 
 from hw_threshold_evolving import (
+    REGIONS_NAMED,
     calculate_seasonal_mean_full,
     calculate_threshold_full,
     compute_region_mean,
@@ -36,13 +38,14 @@ from hw_threshold_evolving import (
     extrapolate_edges,
     reshape_to_year_doy,
 )
+from hw_output_paths import DATASET_CHOICES, format_quantile_tag
 
 if sns is not None:
     sns.set_context("talk")
 plt.style.use("seaborn-v0_8-whitegrid")
 
 FIGURES_DIR = repo_root / "figures"
-FIGURES_DIR.mkdir(exist_ok=True)
+RUN_LABEL = "hw_threshold_extrapolation_testing"
 
 
 # def configure_dask_client() -> tuple[Client, LocalCluster]:
@@ -71,34 +74,27 @@ FIGURES_DIR.mkdir(exist_ok=True)
 #     return client, cluster
 
 
-# Dataset configuration
-input_pattern = "/home/mhpereir/data-mhpereir/standard_grid_daily/REANALYSIS/ERA5/tas/tas_daily_ERA_*_2x2_bil.nc"
-var = "tas"
-region = "pnw_bartusek"
-time_start = 1950
-time_end =2020
-drop_leap = True
-time_chunk = 720
-decode_times = False
+DEFAULT_INPUT_PATTERN = "/home/mhpereir/data-mhpereir/standard_grid_daily/REANALYSIS/ERA5/tas/tas_daily_ERA_*_2x2_bil.nc"
+DEFAULT_VAR = "tas"
+DEFAULT_REGION = "pnw_bartusek"
+DEFAULT_TIME_START = 1950
+DEFAULT_TIME_END = 2020
+DEFAULT_DROP_LEAP = True
+DEFAULT_TIME_CHUNK = 720
+DEFAULT_DECODE_TIMES = False
 
-# Threshold configuration
-q = 95.0
-half_year_window = 15
-half_day_window = 15
-# For notebook-style linear_tail parity, use 30 for climatology and 50 for threshold.
-extrap_clim_length = 20
-extrap_thresh_length = 20
+DEFAULT_Q = 95.0
+DEFAULT_HALF_YEAR_WINDOW = 15
+DEFAULT_HALF_DAY_WINDOW = 15
+DEFAULT_EXTRAP_CLIM_LENGTH = 20
+DEFAULT_EXTRAP_THRESH_LENGTH = 20
 
-# Benchmark crop configuration
-crop_start_year = 1965
-crop_end_year = 2005
+DEFAULT_CROP_START_YEAR = 1965
+DEFAULT_CROP_END_YEAR = 2005
 
-# Full-record benchmark truth
-truth_method = "linear_tail_single_fit"
-
-# Benchmark methods and kwargs
-benchmark_methods = ["linear_edge_shrinking", "linear_tail", "linear_tail_single_fit", "spline", "loess"]
-method_kwargs = {
+DEFAULT_TRUTH_METHOD = "linear_tail_single_fit"
+DEFAULT_BENCHMARK_METHODS = ["linear_edge_shrinking", "linear_tail", "linear_tail_single_fit", "spline", "loess"]
+METHOD_KWARGS = {
     "linear_edge_shrinking": {},
     "linear_tail": {},
     "linear_tail_single_fit": {},
@@ -106,15 +102,111 @@ method_kwargs = {
     "loess": {"frac": 0.6, "it": 0},
 }
 
-# Plot controls
-selected_field = "threshold"
-doys_to_plot = [180, 200, 220]
-diagnostic_method = "linear_tail_single_fit"
+DEFAULT_SELECTED_FIELD = "threshold"
+DEFAULT_DOYS_TO_PLOT = [180, 200, 220]
+DEFAULT_DIAGNOSTIC_METHOD = "linear_tail_single_fit"
 
-RUN_LABEL = (
-    f"{region}_{var}_q{int(q)}_full{time_start}-{time_end}_"
-    f"crop{crop_start_year}-{crop_end_year}"
-)
+input_pattern = DEFAULT_INPUT_PATTERN
+var = DEFAULT_VAR
+region = DEFAULT_REGION
+time_start = DEFAULT_TIME_START
+time_end = DEFAULT_TIME_END
+drop_leap = DEFAULT_DROP_LEAP
+time_chunk = DEFAULT_TIME_CHUNK
+decode_times = DEFAULT_DECODE_TIMES
+q = DEFAULT_Q
+half_year_window = DEFAULT_HALF_YEAR_WINDOW
+half_day_window = DEFAULT_HALF_DAY_WINDOW
+extrap_clim_length = DEFAULT_EXTRAP_CLIM_LENGTH
+extrap_thresh_length = DEFAULT_EXTRAP_THRESH_LENGTH
+crop_start_year = DEFAULT_CROP_START_YEAR
+crop_end_year = DEFAULT_CROP_END_YEAR
+truth_method = DEFAULT_TRUTH_METHOD
+benchmark_methods = list(DEFAULT_BENCHMARK_METHODS)
+selected_field = DEFAULT_SELECTED_FIELD
+doys_to_plot = list(DEFAULT_DOYS_TO_PLOT)
+diagnostic_method = DEFAULT_DIAGNOSTIC_METHOD
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(
+        description="Benchmark evolving HW threshold edge-extrapolation methods.",
+    )
+    p.add_argument("--in", dest="inp", default=DEFAULT_INPUT_PATTERN,
+                   help="Input NetCDF path or glob pattern.")
+    p.add_argument("--var", default=DEFAULT_VAR,
+                   help="Temperature variable name.")
+    p.add_argument("--q", type=float, default=DEFAULT_Q,
+                   help="Percentile to compute.")
+    p.add_argument("--time-start", type=int, default=DEFAULT_TIME_START,
+                   help="Start year of the full record.")
+    p.add_argument("--time-end", type=int, default=DEFAULT_TIME_END,
+                   help="End year of the full record.")
+    p.add_argument("--half-day-window", type=int, default=DEFAULT_HALF_DAY_WINDOW,
+                   help="Half-window on DOY axis.")
+    p.add_argument("--half-year-window", type=int, default=DEFAULT_HALF_YEAR_WINDOW,
+                   help="Half-window on year axis.")
+    p.add_argument("--extrap-clim-length", type=int, default=DEFAULT_EXTRAP_CLIM_LENGTH,
+                   help="Fit length for climatology edge extrapolation.")
+    p.add_argument("--extrap-thresh-length", type=int, default=DEFAULT_EXTRAP_THRESH_LENGTH,
+                   help="Fit length for threshold edge extrapolation.")
+    p.add_argument("--region", default=DEFAULT_REGION, choices=list(REGIONS_NAMED.keys()),
+                   help="Region to subset and average over.")
+    p.add_argument("--crop-start-year", type=int, default=DEFAULT_CROP_START_YEAR,
+                   help="Start year for the benchmark crop window.")
+    p.add_argument("--crop-end-year", type=int, default=DEFAULT_CROP_END_YEAR,
+                   help="End year for the benchmark crop window.")
+    p.add_argument("--truth-method", default=DEFAULT_TRUTH_METHOD, choices=list(METHOD_KWARGS.keys()),
+                   help="Method used for the full-record reference run.")
+    p.add_argument("--benchmark-methods", nargs="+", default=list(DEFAULT_BENCHMARK_METHODS),
+                   choices=list(METHOD_KWARGS.keys()),
+                   help="Methods to benchmark on the cropped record.")
+    p.add_argument("--selected-field", default=DEFAULT_SELECTED_FIELD, choices=["climatology", "anom_threshold", "threshold"],
+                   help="Field used for the summary plots.")
+    p.add_argument("--doys-to-plot", nargs="+", type=int, default=list(DEFAULT_DOYS_TO_PLOT),
+                   help="DOY values to use in trace plots.")
+    p.add_argument("--diagnostic-method", default=DEFAULT_DIAGNOSTIC_METHOD, choices=list(METHOD_KWARGS.keys()),
+                   help="Benchmark method used for raw-vs-corrected diagnostics.")
+    p.add_argument("--drop-leap", dest="drop_leap", action="store_true",
+                   help="Drop Feb-29 for a 365-day calendar.")
+    p.add_argument("--no-drop-leap", dest="drop_leap", action="store_false",
+                   help="Keep Feb-29 in the full record.")
+    p.set_defaults(drop_leap=DEFAULT_DROP_LEAP)
+    p.add_argument("--time-chunk", type=int, default=DEFAULT_TIME_CHUNK,
+                   help="Chunk size along the time axis.")
+    p.add_argument("--decode-times", action="store_true",
+                   help="Force CF-time decoding at open_dataset.")
+    p.add_argument("--out", help="Explicit figure output directory.")
+    p.add_argument("--out-root", default=str(repo_root / "outputs"),
+                   help="Root output directory for canonical figure output.")
+    p.add_argument("--dataset", choices=DATASET_CHOICES, default="ERA5",
+                   help="Dataset label for canonical figure output.")
+    p.add_argument("--method", choices=["evolving"], default="evolving",
+                   help="Threshold method token for canonical figure output.")
+    return p.parse_args()
+
+
+def build_figure_dir(args: argparse.Namespace) -> Path:
+    if args.out:
+        return Path(args.out)
+    return (
+        Path(args.out_root)
+        / args.region.lower()
+        / args.dataset
+        / args.method
+        / format_quantile_tag(args.q)
+        / "figures"
+        / "extrapolation_testing"
+    )
+
+
+def build_run_label(args: argparse.Namespace) -> str:
+    q_tag = format_quantile_tag(args.q)
+    return (
+        f"{args.region.lower()}_{args.var}_{q_tag}_"
+        f"full{args.time_start}-{args.time_end}_"
+        f"crop{args.crop_start_year}-{args.crop_end_year}"
+    )
 
 
 def open_temperature_dataset(input_pattern, time_chunk=720, decode_times=False):
@@ -245,24 +337,6 @@ def validate_crop_window(
         )
 
     return crop_mask, crop_years
-
-
-
-data_2d, years, da_region_mean, ds_input = load_region_series(
-    input_pattern=input_pattern,
-    var=var,
-    region=region,
-    time_start=time_start,
-    time_end=time_end,
-    drop_leap=drop_leap,
-    time_chunk=time_chunk,
-    decode_times=decode_times,
-)
-
-print(f"Loaded {len(years)} complete years: {years[0]}-{years[-1]}")
-print(f"Data shape: {data_2d.shape}")
-print(f"Region-mean series shape: {da_region_mean.shape}")
-
 
 FIELD_NAMES = ["climatology", "anom_threshold", "threshold"]
 
@@ -707,6 +781,59 @@ def plot_raw_vs_corrected(field, method, full_result, benchmark_results, crop_ye
 
 
 def main() -> None:
+    # global FIGURES_DIR
+    # global RUN_LABEL
+    # global input_pattern
+    # global var
+    # global region
+    # global time_start
+    # global time_end
+    # global drop_leap
+    # global time_chunk
+    # global decode_times
+    # global q
+    # global half_year_window
+    # global half_day_window
+    # global extrap_clim_length
+    # global extrap_thresh_length
+    # global crop_start_year
+    # global crop_end_year
+    # global truth_method
+    # global benchmark_methods
+    # global selected_field
+    # global doys_to_plot
+    # global diagnostic_method
+
+    args = parse_args()
+    input_pattern = args.inp
+    var = args.var
+    region = args.region
+    time_start = args.time_start
+    time_end = args.time_end
+    drop_leap = args.drop_leap
+    time_chunk = args.time_chunk
+    decode_times = args.decode_times
+    q = args.q
+    half_year_window = args.half_year_window
+    half_day_window = args.half_day_window
+    extrap_clim_length = args.extrap_clim_length
+    extrap_thresh_length = args.extrap_thresh_length
+    crop_start_year = args.crop_start_year
+    crop_end_year = args.crop_end_year
+    truth_method = args.truth_method
+    benchmark_methods = list(args.benchmark_methods)
+    selected_field = args.selected_field
+    doys_to_plot = list(args.doys_to_plot)
+    diagnostic_method = args.diagnostic_method
+    FIGURES_DIR = build_figure_dir(args)
+    FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+    RUN_LABEL = build_run_label(args)
+
+    if diagnostic_method not in benchmark_methods:
+        raise ValueError(
+            f"--diagnostic-method '{diagnostic_method}' must be included in --benchmark-methods."
+        )
+
     # client, cluster = configure_dask_client()
     # ds_input = None
 
@@ -752,7 +879,7 @@ def main() -> None:
         extrap_clim_length=extrap_clim_length,
         extrap_thresh_length=extrap_thresh_length,
         method=truth_method,
-        method_kwargs=method_kwargs.get(truth_method, {}),
+        method_kwargs=METHOD_KWARGS.get(truth_method, {}),
     )
 
     benchmark_results = {}
@@ -766,7 +893,7 @@ def main() -> None:
             extrap_clim_length=extrap_clim_length,
             extrap_thresh_length=extrap_thresh_length,
             method=method,
-            method_kwargs=method_kwargs.get(method, {}),
+            method_kwargs=METHOD_KWARGS.get(method, {}),
         )
 
     summary_df, truth_crop, edge_masks = summarize_benchmark(

@@ -24,7 +24,10 @@ python hw_threshold_block.py \
   --var t2m \
   --q 90 \
   --half-window 15 \
-  --out ERA5_tmax_DOYthresh_q90_win31.nc \
+  --region pnw_bartusek \
+  --out-root outputs \
+  --dataset ERA5 \
+  --method block \
   --drop-leap
 """
 
@@ -33,6 +36,8 @@ import argparse
 from typing import Sequence, Tuple
 import numpy as np
 import xarray as xr
+
+from hw_output_paths import DATASET_CHOICES, build_hw_output_path_from_args
 
 REGIONS_NAMED: dict[str, Tuple[slice, slice]] = {
     "canada":        (slice(40, 70), slice(-140,    -60)),
@@ -61,7 +66,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--half-window", type=int, default=15, help="Half window size N. Window length = 2N+1. Default: 15.")
     p.add_argument("--region", type=str, required=True, choices=list(REGIONS_NAMED.keys()),
                    help="Region name to subset over (and average over lat/lon).")
-    p.add_argument("--out", required=True, help="Output NetCDF path.")
+    p.add_argument("--out", help="Explicit output NetCDF path. Overrides canonical output-path generation.")
+    p.add_argument("--out-root", help="Root output directory for canonical output-path generation.")
+    p.add_argument("--dataset", choices=DATASET_CHOICES,
+                   help="Dataset label to use in canonical output-path generation.")
+    p.add_argument("--method", choices=["block"], default="block",
+                   help="Threshold method token for canonical output-path generation.")
     p.add_argument("--drop-leap", action="store_true",
                    help="Drop Feb-29 to use a 365-day calendar (recommended).")
     p.add_argument("--time-chunk", type=int, default=720,
@@ -179,6 +189,7 @@ def compute_doy_threshold(
 
 def main():
     args = parse_args()
+    output_path = build_hw_output_path_from_args(args)
 
     print(" Opening file(s):...")
     if "*" in args.inp or "?" in args.inp or "[" in args.inp:
@@ -251,10 +262,23 @@ def main():
         rest = [d for d in thresh.dims if d not in args.transpose]
         thresh = thresh.transpose(*args.transpose, *rest)
 
+    out = thresh.to_dataset()
+    out.attrs.update({
+        "method": args.method,
+        "region": args.region,
+        "quantile": args.q,
+        "variable": args.var,
+        "output_path_scheme": "region/dataset/method/qXX",
+    })
+    if args.dataset:
+        out.attrs["dataset"] = args.dataset
+
     # Write to NetCDF (compute happens here)
     comp = dict(zlib=True, complevel=4)
     encoding = {thresh.name: comp}
-    thresh.to_dataset().to_netcdf(args.out, encoding=encoding)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    print(f" Writing output: {output_path}")
+    out.to_netcdf(output_path, encoding=encoding)
 
     # Close
     try:
