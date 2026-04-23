@@ -18,23 +18,22 @@ set -euo pipefail
 cd /home/mhpereir/HW_thresholds
 
 # 👇 Run these regions sequentially (edit to match names your script expects)
-REGION=PNW_bartusek
+REGION=pnw_bartusek
 
 # ======= USER CONFIGURATION =======
 DATA_DIR="/home/mhpereir/data-mhpereir/standard_grid_daily/CMIP6/CanESM5/tas/historical"
 SCRIPT_PATH="/home/mhpereir/HW_thresholds/scripts/hw_threshold_evolving.py"
-OUT_DIR="/home/mhpereir/HW_thresholds/${REGION}/thresholds/CanESM5/evolving"
+OUT_ROOT="/home/mhpereir/HW_thresholds/outputs"
 VAR="tas"
 Q=95
 HALFWIN=15
+EXTRAP_METHOD="linear_tail_single_fit"
 STARTYR=1950
 ENDYR=2010
 
-OUT_DIR=$OUT_DIR/q$Q
-
 # ==================================
 
-mkdir -p "$OUT_DIR" logs
+mkdir -p "$OUT_ROOT" logs
 
 # List of ensemble members
 mapfile -t members < /home/mhpereir/HW_thresholds/schedulers/members.txt
@@ -43,8 +42,7 @@ member=${members[$PBS_ARRAY_INDEX-1]}
 echo "[info] Member: $member"
 INPUT_FILE="${DATA_DIR}/${VAR}_daily_CanESM5_historical_${member}_1850_2014_2x2_bil.nc"
 
-out="${OUT_DIR}/CanESM5_HWthresh_evolving_${STARTYR}_${ENDYR}_${VAR}_q${Q}_${REGION,,}_${member}.nc"
-echo "[info] $(date -Is) starting REGION=${REGION} → ${out}"
+echo "[info] $(date -Is) starting REGION=${REGION} MEMBER=${member}"
 
 # run each region; keep job alive even if one region fails
 if /usr/bin/time -v python "$SCRIPT_PATH" \
@@ -53,9 +51,14 @@ if /usr/bin/time -v python "$SCRIPT_PATH" \
     --q "$Q" \
     --time-start "$STARTYR" \
     --time-end "$ENDYR" \
-    --half-window "$HALFWIN" \
+    --half-day-window "$HALFWIN" \
+    --half-year-window "$HALFWIN" \
+    --extrap-method "$EXTRAP_METHOD" \
     --region "$REGION" \
-    --out "$out" \
+    --out-root "$OUT_ROOT" \
+    --dataset CanESM5 \
+    --method evolving \
+    --output-suffix "$member" \
     --drop-leap \
     --decode-times 2>&1 | tee "logs/${member}_${REGION,,}.log"; then
   echo "[info] $(date -Is) done REGION=${REGION}"

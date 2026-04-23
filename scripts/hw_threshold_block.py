@@ -72,6 +72,9 @@ def parse_args() -> argparse.Namespace:
                    help="Dataset label to use in canonical output-path generation.")
     p.add_argument("--method", choices=["block"], default="block",
                    help="Threshold method token for canonical output-path generation.")
+    p.add_argument("--output-suffix",
+                   help="Optional suffix appended to the canonical output filename "
+                        "(e.g., an ensemble member id).")
     p.add_argument("--drop-leap", action="store_true",
                    help="Drop Feb-29 to use a 365-day calendar (recommended).")
     p.add_argument("--time-chunk", type=int, default=720,
@@ -210,19 +213,24 @@ def main():
        )
 
     # --- Ensure we have an indexable time axis ---
-    if "time" not in ds.dims:
-        raise ValueError("Input Dataset must have a 'time' dimension.")
+    # if "time" not in ds.dims:
+    #     raise ValueError("Input Dataset must have a 'time' dimension.")
 
-    if "time" not in ds.coords:
-        if "valid_time" in ds.coords and ds["valid_time"].dims == ("time",):
-            # Make valid_time the dimension (indexable), then rename to time
-            ds = ds.swap_dims({"time": "valid_time"}).rename({"valid_time": "time"})
-            ds = ds.chunk({"time": args.time_chunk})
-        else:
-            raise ValueError(
-                "Dataset has a 'time' dimension but no indexable time coordinate "
-                "(expected valid_time(time))."
-            )
+    if "valid_time" in ds.coords:
+        # Make valid_time the dimension (indexable), then rename to time
+        ds = ds.rename({"valid_time": "time"})
+        ds = ds.chunk({"time": args.time_chunk})
+
+    # if "time" not in ds.coords:
+    #     if "valid_time" in ds.coords and ds["valid_time"].dims == ("time",):
+    #         # Make valid_time the dimension (indexable), then rename to time
+    #         ds = ds.swap_dims({"time": "valid_time"}).rename({"valid_time": "time"})
+    #         ds = ds.chunk({"time": args.time_chunk})
+    #     else:
+    #         raise ValueError(
+    #             "Dataset has a 'time' dimension but no indexable time coordinate "
+    #             "(expected valid_time(time))."
+    #         )
 
     # Subset time if requested
     if "time" in ds:

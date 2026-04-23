@@ -2,3 +2,4 @@
 /thresholds/*
 /logs/*
 /figures/*
+*__pycache__/*

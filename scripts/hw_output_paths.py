@@ -18,6 +18,7 @@ def build_hw_output_path(
     out_root: Optional[str],
     dataset: Optional[str],
     method: Optional[str],
+    output_suffix: Optional[str] = None,
     region: str,
     q: float,
     time_start: int,
@@ -55,9 +56,10 @@ def build_hw_output_path(
 
     q_tag = format_quantile_tag(q)
     region_lower = region.lower()
-    out_dir = Path(out_root) / region_lower / dataset / method / q_tag
+    out_dir = Path(out_root) / region_lower / dataset / method / q_tag # type: ignore
+    suffix = f"_{output_suffix}" if output_suffix else ""
     filename = (
-        f"{dataset}_HWthresh_{method}_{time_start}_{time_end}_{var}_{q_tag}_{region_lower}.nc"
+        f"{dataset}_HWthresh_{method}_{time_start}_{time_end}_{var}_{q_tag}_{region_lower}{suffix}.nc"
     )
     return out_dir / filename
 
@@ -69,6 +71,7 @@ def build_hw_output_path_from_args(args) -> Path:
         out_root=getattr(args, "out_root", None),
         dataset=getattr(args, "dataset", None),
         method=getattr(args, "method", None),
+        output_suffix=getattr(args, "output_suffix", None),
         region=args.region,
         q=args.q,
         time_start=args.time_start,

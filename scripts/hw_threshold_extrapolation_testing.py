@@ -273,6 +273,20 @@ def to_year_doy_da(values, years, name):
     )
 
 
+def calculate_single_year_doy_mean(data_2d, half_day_window):
+    data_2d = np.asarray(data_2d, dtype=float)
+    if half_day_window < 0:
+        raise ValueError("half_day_window must be non-negative.")
+
+    single_year_mean = np.zeros_like(data_2d, dtype=float)
+    for offset in range(-half_day_window, half_day_window + 1):
+        # Smooth only along DOY and wrap across the calendar boundary.
+        single_year_mean += np.roll(data_2d, -offset, axis=1)
+
+    single_year_mean /= (2 * half_day_window + 1)
+    return single_year_mean
+
+
 def save_figure(fig: plt.Figure, stem: str) -> Path: #type: ignore
     path = FIGURES_DIR / f"{stem}_{RUN_LABEL}.png"
     fig.savefig(path, dpi=200, bbox_inches="tight")
@@ -514,6 +528,7 @@ def plot_selected_doy_traces(
     benchmark_results,
     crop_years,
     edge_masks,
+    single_year_climatology_crop=None,
     extrap_clim_length=None,
     extrap_thresh_length=None,
 ):
@@ -533,6 +548,10 @@ def plot_selected_doy_traces(
         extrap_clim_length,
         extrap_thresh_length,
     )
+    show_single_year_climatology = (
+        field == "climatology"
+        and single_year_climatology_crop is not None
+    )
 
     for ax, doy in zip(axes, doys):
         truth_full_series = truth_result[field].sel(dayofyear=doy)
@@ -546,6 +565,14 @@ def plot_selected_doy_traces(
             zorder=2,
         )
         ax.plot(crop_years, truth_crop[field].sel(dayofyear=doy), color="black", linewidth=3, label="truth")
+        if show_single_year_climatology:
+            ax.scatter(
+                crop_years,
+                single_year_climatology_crop.sel(dayofyear=doy), #type: ignore
+                color="black",
+                marker="x",
+                label="single_year_doy_mean",
+            )
         for method, result in benchmark_results.items():
             line, = ax.plot(crop_years, result[field].sel(dayofyear=doy), linewidth=2, label=method)
             color = line.get_color()
@@ -593,7 +620,10 @@ def plot_selected_doy_traces(
         ax.axvspan(trail_years[0], trail_years[-1], color="tab:red", alpha=0.08)
         ax.set_title(f"{field} | DOY {doy}")
         ax.set_ylabel("Value")
-        ax.legend(frameon=True, ncol=min(4, len(benchmark_results) + 1))
+        ax.legend(
+            frameon=True,
+            ncol=min(4, len(benchmark_results) + 2 + int(show_single_year_climatology)),
+        )
 
     axes[-1].set_xlabel("Year")
     fig.suptitle(
@@ -611,6 +641,7 @@ def plot_selected_doy_climatology_truth_raw(
     benchmark_results,
     crop_years,
     edge_masks,
+    single_year_climatology_crop=None,
     extrap_clim_length=None,
 ):
     fig, axes = plt.subplots(len(doys), 1, figsize=(14, 3.5 * len(doys)), sharex=True, constrained_layout=True)
@@ -641,6 +672,14 @@ def plot_selected_doy_climatology_truth_raw(
             zorder=2,
         )
         ax.plot(crop_years, truth_crop_raw.sel(dayofyear=doy), color="black", linewidth=3, label="truth raw")
+        if single_year_climatology_crop is not None:
+            ax.scatter(
+                crop_years,
+                single_year_climatology_crop.sel(dayofyear=doy),
+                color="black",
+                marker='x',
+                label="single_year_doy_mean",
+            )
 
         for method, result in benchmark_results.items():
             line, = ax.plot(
@@ -694,7 +733,7 @@ def plot_selected_doy_climatology_truth_raw(
         ax.axvspan(trail_years[0], trail_years[-1], color="tab:red", alpha=0.08)
         ax.set_title(f"climatology truth raw vs benchmark corrected | DOY {doy}")
         ax.set_ylabel("Value")
-        ax.legend(frameon=True, ncol=min(4, len(benchmark_results) + 1))
+        ax.legend(frameon=True, ncol=min(4, len(benchmark_results) + 3))
 
     axes[-1].set_xlabel("Year")
     fig.suptitle(
@@ -881,6 +920,12 @@ def main() -> None:
         method=truth_method,
         method_kwargs=METHOD_KWARGS.get(truth_method, {}),
     )
+    single_year_climatology = to_year_doy_da(
+        calculate_single_year_doy_mean(data_2d, half_day_window),
+        years,
+        "single_year_climatology",
+    )
+    single_year_climatology_crop = single_year_climatology.sel(year=crop_years)
 
     benchmark_results = {}
     for method in benchmark_methods:
@@ -925,6 +970,20 @@ def main() -> None:
         benchmark_results=benchmark_results,
         crop_years=crop_years,
         edge_masks=edge_masks,
+        single_year_climatology_crop=single_year_climatology_crop,
+        extrap_clim_length=extrap_clim_length,
+        extrap_thresh_length=extrap_thresh_length,
+    )
+
+    plot_selected_doy_traces(
+        field="climatology",
+        doys=doys_to_plot,
+        truth_crop=truth_crop,
+        truth_result=full_result,
+        benchmark_results=benchmark_results,
+        crop_years=crop_years,
+        edge_masks=edge_masks,
+        single_year_climatology_crop=single_year_climatology_crop,
         extrap_clim_length=extrap_clim_length,
         extrap_thresh_length=extrap_thresh_length,
     )
@@ -935,6 +994,7 @@ def main() -> None:
         benchmark_results=benchmark_results,
         crop_years=crop_years,
         edge_masks=edge_masks,
+        single_year_climatology_crop=single_year_climatology_crop,
         extrap_clim_length=extrap_clim_length,
     )
 

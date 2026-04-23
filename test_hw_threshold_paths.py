@@ -71,6 +71,25 @@ def test_build_decimal_quantile_path() -> None:
     ) == expected
 
 
+def test_build_path_with_output_suffix() -> None:
+    expected = Path(
+        "outputs/pnw_bartusek/CanESM5/block/q95/"
+        "CanESM5_HWthresh_block_1970_2014_tas_q95_pnw_bartusek_r1i1p1f1.nc"
+    )
+    assert build_hw_output_path(
+        out=None,
+        out_root="outputs",
+        dataset="CanESM5",
+        method="block",
+        output_suffix="r1i1p1f1",
+        region="pnw_bartusek",
+        q=95.0,
+        time_start=1970,
+        time_end=2014,
+        var="tas",
+    ) == expected
+
+
 def test_explicit_out_bypasses_canonical_path() -> None:
     assert build_hw_output_path(
         out="/tmp/custom.nc",

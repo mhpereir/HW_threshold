@@ -72,6 +72,14 @@ REGIONS_NAMED: dict[str, Tuple[slice, slice]] = {
     "pnw_bartusek":  (slice(40, 60), slice(-130.0, -110.0)),  # Bartusek et al. 2023
 }
 
+EXTRAP_METHOD_CHOICES = [
+    "linear_edge_shrinking",
+    "linear_tail",
+    "linear_tail_single_fit",
+    "loess",
+    "spline",
+]
+
 
 # ---------------------------------------------------------------------------
 # CLI
@@ -98,6 +106,10 @@ def parse_args() -> argparse.Namespace:
                    help="Fit length (years) for climatology edge extrapolation. Default: 30.")
     p.add_argument("--extrap-thresh-length", type=int, default=30,
                    help="Fit length (years) for threshold edge extrapolation. Default: 30.")
+    p.add_argument("--extrap-method", choices=EXTRAP_METHOD_CHOICES,
+                   default="linear_tail_single_fit",
+                   help="Edge extrapolation method for climatology and threshold. "
+                        "Default: linear_tail_single_fit.")
     p.add_argument("--region", required=True, choices=list(REGIONS_NAMED.keys()),
                    help="Region to subset and spatially average over.")
     p.add_argument("--out", help="Explicit output NetCDF path. Overrides canonical output-path generation.")
@@ -106,6 +118,9 @@ def parse_args() -> argparse.Namespace:
                    help="Dataset label to use in canonical output-path generation.")
     p.add_argument("--method", choices=["evolving"], default="evolving",
                    help="Threshold method token for canonical output-path generation.")
+    p.add_argument("--output-suffix",
+                   help="Optional suffix appended to the canonical output filename "
+                        "(e.g., an ensemble member id).")
     p.add_argument("--drop-leap", action="store_true",
                    help="Drop Feb-29 for a 365-day calendar (recommended).")
     p.add_argument("--time-chunk", type=int, default=720,
@@ -217,8 +232,23 @@ def _year_window(i: int, half_year_window: int, n_years: int) -> Tuple[int, int]
       ...
       i=n-1 -> [n-1, n)
     """
-    y_lo = max(0, i - half_year_window)
-    y_hi = min(n_years, i + half_year_window + 1)
+    if n_years <= 0:
+        raise ValueError("n_years must be positive.")
+    if half_year_window < 0:
+        raise ValueError("half_year_window must be non-negative.")
+    if i < 0 or i >= n_years:
+        raise IndexError(f"Year index {i} is out of bounds for n_years={n_years}.")
+
+    if i < half_year_window:
+        return 0, min(n_years, 2 * i + 1)
+
+    trailing_start = n_years - half_year_window
+    if i >= trailing_start:
+        shrink = n_years - 1 - i
+        return max(0, n_years - (2 * shrink + 1)), n_years
+
+    y_lo = i - half_year_window
+    y_hi = i + half_year_window + 1
     return y_lo, y_hi
 
 
@@ -756,6 +786,7 @@ def compute_evolving_threshold(
     half_day_window: int,
     extrap_clim_length: int,
     extrap_thresh_length: int,
+    extrap_method: str = "linear_tail_single_fit",
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Run the full evolving-threshold pipeline on a (N_years, 365) array.
@@ -775,9 +806,13 @@ def compute_evolving_threshold(
     )
 
     # Stage 2: extrapolate climatology at edges
-    print(f"  Extrapolating climatology edges ({extrap_clim_length}-yr fit) ...")
+    print(
+        "  Extrapolating climatology edges "
+        f"({extrap_clim_length}-yr fit, method={extrap_method}) ..."
+    )
     extrapolate_edges(climatology, years, clim_weights,
-                      half_year_window, extrap_clim_length)
+                      half_year_window, extrap_clim_length,
+                      method=extrap_method)
 
     # Stage 3: anomaly
     anomaly = data_2d - climatology
@@ -789,9 +824,13 @@ def compute_evolving_threshold(
     )
 
     # Stage 5: extrapolate threshold at edges
-    print(f"  Extrapolating threshold edges ({extrap_thresh_length}-yr fit) ...")
+    print(
+        "  Extrapolating threshold edges "
+        f"({extrap_thresh_length}-yr fit, method={extrap_method}) ..."
+    )
     extrapolate_edges(anom_threshold, years, thresh_weights,
-                      half_year_window, extrap_thresh_length)
+                      half_year_window, extrap_thresh_length,
+                      method=extrap_method)
 
     # Absolute threshold = climatology + anomaly threshold
     abs_threshold = climatology + anom_threshold
@@ -849,6 +888,7 @@ def main():
         half_day_window=args.half_day_window,
         extrap_clim_length=args.extrap_clim_length,
         extrap_thresh_length=args.extrap_thresh_length,
+        extrap_method=args.extrap_method,
     )
 
     # --- Build output Dataset ---
@@ -874,6 +914,7 @@ def main():
         "window_days": 2 * args.half_day_window + 1,
         "extrap_clim_fit_years": args.extrap_clim_length,
         "extrap_thresh_fit_years": args.extrap_thresh_length,
+        "extrap_method": args.extrap_method,
         "doy_definition": "1..365, Feb-29 dropped" if args.drop_leap else "calendar DOY",
     })
     out["climatology"].attrs.update({
@@ -881,6 +922,7 @@ def main():
         "units": "same as input",
         "window_years": 2 * args.half_year_window + 1,
         "window_days": 2 * args.half_day_window + 1,
+        "extrap_method": args.extrap_method,
     })
     out.attrs["source"] = "hw_threshold_evolving.py"
     out.attrs["method"] = args.method

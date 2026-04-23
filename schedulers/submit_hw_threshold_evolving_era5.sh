@@ -24,6 +24,7 @@ OUT_ROOT="/home/mhpereir/HW_thresholds/outputs"
 VAR="tas"
 Q=95
 HALFWIN=15
+EXTRAP_METHOD="linear_tail_single_fit"
 STARTYR=1950
 ENDYR=2010
 
@@ -43,6 +44,7 @@ for REGION in "${REGIONS[@]}"; do
       --time-end "$ENDYR" \
       --half-day-window "$HALFWIN" \
       --half-year-window "$HALFWIN" \
+      --extrap-method "$EXTRAP_METHOD" \
       --region "$REGION" \
       --out-root "$OUT_ROOT" \
       --dataset ERA5 \
