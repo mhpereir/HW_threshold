@@ -22,11 +22,11 @@ mkdir -p logs
 SCRIPT_PATH="/home/mhpereir/HW_thresholds/scripts/hw_threshold_extrapolation_testing.py"
 LOG_PATH="logs/hw_threshold_extrapolation_testing_era5.log"
 OUT_ROOT="/home/mhpereir/HW_thresholds/outputs"
-INPUT_FILE="/home/mhpereir/data-mhpereir/standard_grid_daily/REANALYSIS/ERA5/tas/tas_daily_ERA_*_2x2_bil.nc"
+INPUT_FILE="/home/mhpereir/data-mhpereir/standard_grid_daily/REANALYSIS/ERA5/tas/tas_daily_ERA5_*_2x2_bil.nc"
 VAR="tas"
 Q=95
 REGION="pnw_bartusek"
-STARTYR=1950
+STARTYR=1940
 ENDYR=2020
 HALF_DAY_WINDOW=15
 HALF_YEAR_WINDOW=15

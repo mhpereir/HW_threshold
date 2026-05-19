@@ -22,7 +22,7 @@ BASE_DIR="/home/mhpereir/data-mhpereir/standard_grid_daily/REANALYSIS/ERA5/tas"
 SCRIPT_PATH="/home/mhpereir/HW_thresholds/scripts/hw_threshold_block.py"
 OUT_ROOT="/home/mhpereir/HW_thresholds/outputs"
 VAR="tas"
-Q=95
+Q=99
 HALFWIN=15
 STARTYR=1970
 ENDYR=2014
@@ -32,7 +32,7 @@ ENDYR=2014
 
 mkdir -p "$OUT_ROOT" logs
 
-INPUT_FILE="${BASE_DIR}/tas_daily_ERA_*_2x2_bil.nc"
+INPUT_FILE="${BASE_DIR}/tas_daily_ERA5_*_2x2_bil.nc"
 
 for REGION in "${REGIONS[@]}"; do
   if /usr/bin/time -v python "$SCRIPT_PATH" \
