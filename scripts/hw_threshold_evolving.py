@@ -196,20 +196,26 @@ def ensure_indexable_time_axis(ds: xr.Dataset, time_chunk: int | None = None) ->
     3. Dataset has a ``time`` dimension but stores the indexable timestamps in
        a 1D ``valid_time`` coordinate attached to that dimension.
     """
-    if "time" in ds.dims and "time" in ds.coords:
-        out = ds
-    elif "valid_time" in ds.dims and "valid_time" in ds.coords:
-        out = ds.rename({"valid_time": "time"})
-    elif "time" in ds.dims and "valid_time" in ds.coords and ds["valid_time"].dims == ("time",):
-        out = ds.assign_coords(time=ds["valid_time"]).drop_vars("valid_time")
-    else:
-        raise ValueError(
-            "Dataset must provide an indexable temporal axis via 'time' or 'valid_time'."
-        )
+    # if "time" in ds.dims and "time" in ds.coords:
+    #     out = ds
+    # elif "valid_time" in ds.dims and "valid_time" in ds.coords:
+    #     out = ds.rename({"valid_time": "time"})
+    # elif "time" in ds.dims and "valid_time" in ds.coords and ds["valid_time"].dims == ("time",):
+    #     out = ds.assign_coords(time=ds["valid_time"]).drop_vars("valid_time")
+    # else:
+    #     raise ValueError(
+    #         "Dataset must provide an indexable temporal axis via 'time' or 'valid_time'."
+    #     )
 
-    if time_chunk is not None and "time" in out.dims:
-        out = out.chunk({"time": time_chunk})
-    return out
+    # if time_chunk is not None and "time" in out.dims:
+    #     out = out.chunk({"time": time_chunk})
+    
+    if "valid_time" in ds.coords:
+        # Make valid_time the dimension (indexable), then rename to time
+        ds = ds.rename({"valid_time": "time"})
+        ds = ds.chunk({"time": time_chunk})
+
+    return ds
 
 
 # ---------------------------------------------------------------------------
