@@ -15,7 +15,14 @@ from IPython.display import Markdown, display
 
 import seaborn as sns #type: ignore
 
-
+plt.rcParams.update({
+    "axes.titlesize": 18,
+    "axes.labelsize": 16,
+    "xtick.labelsize": 14,
+    "ytick.labelsize": 14,
+    "legend.fontsize": 12,
+    "figure.titlesize": 20,
+})
 
 def find_repo_root(start: Path) -> Path:
     for path in (start, *start.parents):
@@ -93,7 +100,7 @@ DEFAULT_CROP_START_YEAR = 1965
 DEFAULT_CROP_END_YEAR = 2005
 
 DEFAULT_TRUTH_METHOD = "linear_tail_single_fit"
-DEFAULT_BENCHMARK_METHODS = ["linear_edge_shrinking", "linear_tail", "linear_tail_single_fit", "spline", "loess"]
+DEFAULT_BENCHMARK_METHODS = ["linear_tail_single_fit", "spline", "loess"]
 METHOD_KWARGS = {
     "linear_edge_shrinking": {},
     "linear_tail": {},
